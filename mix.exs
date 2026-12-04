@@ -73,7 +73,7 @@ defmodule MobDeliverServer.MixProject do
 
   defp mob_deliver_dep do
     case System.get_env("MOB_DELIVER_PATH") do
-      nil -> {:mob_deliver, "~> 0.1", only: :test, runtime: false}
+      nil -> {:mob_deliver, "~> 0.4.1", only: :test, runtime: false}
       path -> {:mob_deliver, path: path, only: :test, runtime: false}
     end
   end
