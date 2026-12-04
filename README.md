@@ -105,6 +105,18 @@ one second, or a replaced manifest dated in the future — the new
 `issued_at` is one second after the replaced one. `publish/2` with an
 explicit `:issued_at` that isn't later is refused.
 
+Only a current manifest that your key signed for the same app and
+channel dates a publish: anyone who can write to the publish directory
+(on a static host, anyone who can push to its branch) could otherwise
+plant one dated years ahead, and every later publish would be dated after
+it. Any other current manifest — unsigned, signed with another key, or
+for another app or channel — stops the publish before anything is
+written. After a key rotation, or when you replaced the manifest on
+purpose, check what is there and publish over it with
+`mix mob_deliver.publish --replace-unverified` (`replace_unverified:
+true` for `publish/2`): the new manifest is dated by the clock alone, so
+devices that verified a later-dated manifest refuse it.
+
 Blobs are written before the manifest, and every write is
 temp-file + rename, so a running server never serves a manifest whose
 BEAMs are missing or a half-written file. The manifest a publish

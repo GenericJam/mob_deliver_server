@@ -162,10 +162,81 @@ defmodule MobDeliverServer.PublishTest do
       assert beta < DateTime.to_iso8601(future)
     end
 
-    test "an unreadable current manifest stops the publish", %{opts: opts, tmp_dir: tmp_dir} do
-      dir = Path.join([tmp_dir, "manifests", "app"])
-      File.mkdir_p!(dir)
-      File.write!(Path.join(dir, "production.json"), "not json")
+    defp plant(tmp_dir, body) do
+      path = Path.join([tmp_dir, "manifests", "app", "production.json"])
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, body)
+      path
+    end
+
+    defp future_fields(overrides \\ %{}) do
+      Map.merge(
+        %{
+          "app" => "app",
+          "channel" => "production",
+          "issued_at" => "2999-01-01T00:00:00Z",
+          "modules" => %{}
+        },
+        overrides
+      )
+    end
+
+    test "a current manifest not this key's for this app + channel stops it, writing nothing",
+         %{opts: opts, tmp_dir: tmp_dir} do
+      {other_key, _public} = TestHelpers.keypair()
+
+      planted = [
+        {"not json", :malformed},
+        {JSON.encode!(future_fields()), :malformed},
+        {Manifest.sign(future_fields(), other_key), :invalid_signature},
+        {Manifest.sign(future_fields(%{"channel" => "beta"}), opts[:private_key]),
+         {:other_app_or_channel, "app", "beta"}},
+        {Manifest.sign(future_fields(%{"app" => "other"}), opts[:private_key]),
+         {:other_app_or_channel, "other", "production"}}
+      ]
+
+      for {body, reason} <- planted do
+        path = plant(tmp_dir, body)
+
+        assert MobDeliverServer.publish(TestHelpers.fake_build(["A"]), opts) ==
+                 {:error, {:unverified_current_manifest, reason}}
+
+        assert File.read!(path) == body
+        refute File.exists?(Path.join(tmp_dir, "beam"))
+        refute File.exists?(Path.join(tmp_dir, "replaced"))
+      end
+    end
+
+    test "replace_unverified: true publishes over it, dated by the clock",
+         %{opts: opts, tmp_dir: tmp_dir} do
+      {other_key, _public} = TestHelpers.keypair()
+      opts = Keyword.put(opts, :replace_unverified, true)
+
+      for body <- [JSON.encode!(future_fields()), Manifest.sign(future_fields(), other_key)] do
+        path = plant(tmp_dir, body)
+        before = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+
+        {:ok, %{body: published, fields: %{"issued_at" => at}}} =
+          MobDeliverServer.publish(TestHelpers.fake_build(["A"]), opts)
+
+        assert at >= before and at < "2999"
+        assert File.read!(path) == published
+      end
+
+      # A manifest this key signed still sets the date to beat.
+      plant(tmp_dir, Manifest.sign(future_fields(), opts[:private_key]))
+      assert issued_at(TestHelpers.fake_build(["B"]), opts) == "2999-01-01T00:00:01Z"
+    end
+
+    test "a current manifest this key signed for this app and channel is chained after",
+         %{opts: opts, tmp_dir: tmp_dir} do
+      plant(tmp_dir, Manifest.sign(future_fields(), opts[:private_key]))
+      assert issued_at(TestHelpers.fake_build(["A"]), opts) == "2999-01-01T00:00:01Z"
+    end
+
+    test "a signed current manifest without a readable issued_at stops the publish",
+         %{opts: opts, tmp_dir: tmp_dir} do
+      plant(tmp_dir, Manifest.sign(Map.delete(future_fields(), "issued_at"), opts[:private_key]))
 
       assert MobDeliverServer.publish(TestHelpers.fake_build(["A"]), opts) ==
                {:error, :unreadable_current_manifest}
@@ -174,7 +245,9 @@ defmodule MobDeliverServer.PublishTest do
     test "a publish that lands while this one uploads its blobs is still replaced by a later one",
          %{tmp_dir: tmp_dir, private: private} do
       future = DateTime.utc_now() |> DateTime.add(3600) |> DateTime.truncate(:second)
-      landed = JSON.encode!(%{"issued_at" => DateTime.to_iso8601(future)})
+
+      landed =
+        Manifest.sign(future_fields(%{"issued_at" => DateTime.to_iso8601(future)}), private)
 
       {:ok, %{fields: fields}} =
         MobDeliverServer.publish(TestHelpers.fake_build(["A"]),

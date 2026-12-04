@@ -88,7 +88,19 @@ defmodule MobDeliverServer do
       replaces: by default one second after it when the clock isn't
       already later (two publishes in one second, or a replaced manifest
       dated in the future); an explicit `:issued_at` that isn't later is
-      `{:error, {:issued_at_not_after_current, issued_at, current}}`;
+      `{:error, {:issued_at_not_after_current, issued_at, current}}`.
+      Only a replaced manifest signed by `:private_key`'s key for the same
+      app and channel counts: anyone who can write to the storage (a
+      static host's branch) could otherwise plant one dated far in the
+      future and hold back every later publish. Any other current
+      manifest stops the publish with
+      `{:error, {:unverified_current_manifest, reason}}` (`reason`:
+      `:malformed`, `:invalid_signature` — e.g. another key —, or
+      `{:other_app_or_channel, app, channel}`) and nothing is written;
+    * `:replace_unverified` — `true` to publish over such a manifest
+      anyway, dated by the clock alone (a key rotation, or a manifest you
+      replaced on purpose); default `false`. Check what is there first:
+      devices that verified a manifest dated after this publish refuse it;
     * `:storage` — `{module, config}` (default
       `{MobDeliverServer.Storage.FS, root: "mob_deliver_publish"}`).
 
@@ -101,19 +113,25 @@ defmodule MobDeliverServer do
   @spec publish(build(), keyword()) :: {:ok, published()} | {:error, term()}
   def publish(build, opts) when is_map(build) do
     {storage_mod, storage_config} = Keyword.get(opts, :storage, @default_storage)
-    explicit? = Keyword.has_key?(opts, :issued_at)
+    private_key = Keyword.fetch!(opts, :private_key)
 
     with {:ok, fields} <- manifest_fields(build, opts),
-         {:ok, _seed} <- Manifest.decode_private_key(Keyword.fetch!(opts, :private_key)) do
+         {:ok, _seed} <- Manifest.decode_private_key(private_key) do
+      current = %{
+        explicit?: Keyword.has_key?(opts, :issued_at),
+        public_key: Manifest.public_key_string(private_key),
+        replace_unverified?: Keyword.get(opts, :replace_unverified, false)
+      }
+
       locked(storage_mod, storage_config, fields, fn ->
         # Checked before anything is written (an explicit issued_at that
         # isn't later fails fast) and again after the blob uploads, for
         # storage without lock/4, where another publish may have replaced
         # the manifest meanwhile.
-        with {:ok, fields} <- after_current(fields, explicit?, storage_mod, storage_config),
+        with {:ok, fields} <- after_current(fields, current, storage_mod, storage_config),
              :ok <- put_blobs(build, storage_mod, storage_config),
-             {:ok, fields} <- after_current(fields, explicit?, storage_mod, storage_config) do
-          body = Manifest.sign(fields, Keyword.fetch!(opts, :private_key))
+             {:ok, fields} <- after_current(fields, current, storage_mod, storage_config) do
+          body = Manifest.sign(fields, private_key)
 
           case storage_mod.put_manifest(storage_config, fields["app"], fields["channel"], body) do
             :ok -> {:ok, %{body: body, fields: fields}}
@@ -136,24 +154,11 @@ defmodule MobDeliverServer do
   # newest one they've verified (its replay floor), so a publish dated at or
   # before the one it replaces would be refused by every device that saw
   # that one.
-  defp after_current(fields, explicit?, storage_mod, config) do
+  defp after_current(fields, current, storage_mod, config) do
     case storage_mod.get_manifest(config, fields["app"], fields["channel"]) do
       {:ok, body} ->
-        with {:ok, current} <- current_issued_at(body) do
-          {:ok, issued_at, 0} = DateTime.from_iso8601(fields["issued_at"])
-
-          cond do
-            DateTime.after?(issued_at, current) ->
-              {:ok, fields}
-
-            explicit? ->
-              {:error,
-               {:issued_at_not_after_current, fields["issued_at"], DateTime.to_iso8601(current)}}
-
-            true ->
-              {:ok,
-               %{fields | "issued_at" => current |> DateTime.add(1) |> DateTime.to_iso8601()}}
-          end
+        with {:ok, current_at} <- current_issued_at(body, fields, current) do
+          dated_after(fields, current_at, current.explicit?)
         end
 
       {:error, :not_found} ->
@@ -164,14 +169,53 @@ defmodule MobDeliverServer do
     end
   end
 
-  defp current_issued_at(body) do
-    with {:ok, %{"issued_at" => iso}} when is_binary(iso) <- JSON.decode(body),
-         {:ok, datetime, _offset} <- DateTime.from_iso8601(iso) do
-      {:ok, datetime |> DateTime.shift_zone!("Etc/UTC") |> DateTime.truncate(:second)}
-    else
-      _ -> {:error, :unreadable_current_manifest}
+  defp dated_after(fields, nil, _explicit?), do: {:ok, fields}
+
+  defp dated_after(fields, current, explicit?) do
+    {:ok, issued_at, 0} = DateTime.from_iso8601(fields["issued_at"])
+
+    cond do
+      DateTime.after?(issued_at, current) ->
+        {:ok, fields}
+
+      explicit? ->
+        {:error,
+         {:issued_at_not_after_current, fields["issued_at"], DateTime.to_iso8601(current)}}
+
+      true ->
+        {:ok, %{fields | "issued_at" => current |> DateTime.add(1) |> DateTime.to_iso8601()}}
     end
   end
+
+  # Only a manifest this key signed for this app and channel sets the date
+  # to beat; `nil` when an unverified one is to be replaced regardless.
+  defp current_issued_at(body, %{"app" => app, "channel" => channel}, current) do
+    case Manifest.verify(body, current.public_key) do
+      {:ok, %{"app" => ^app, "channel" => ^channel} = verified} ->
+        verified_issued_at(verified)
+
+      {:ok, verified} ->
+        unverified({:other_app_or_channel, verified["app"], verified["channel"]}, current)
+
+      {:error, reason} ->
+        unverified(reason, current)
+    end
+  end
+
+  defp unverified(_reason, %{replace_unverified?: true}), do: {:ok, nil}
+  defp unverified(reason, _current), do: {:error, {:unverified_current_manifest, reason}}
+
+  defp verified_issued_at(%{"issued_at" => iso}) when is_binary(iso) do
+    case DateTime.from_iso8601(iso) do
+      {:ok, datetime, _offset} ->
+        {:ok, datetime |> DateTime.shift_zone!("Etc/UTC") |> DateTime.truncate(:second)}
+
+      {:error, _} ->
+        {:error, :unreadable_current_manifest}
+    end
+  end
+
+  defp verified_issued_at(_fields), do: {:error, :unreadable_current_manifest}
 
   @doc """
   The manifest `modules` key for `module`: `"MyApp.HomeScreen"` for Elixir

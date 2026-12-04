@@ -25,8 +25,10 @@ to that ADR.
   signed manifest last), `gate_fields/1` + `valid_app_version?/1`
   (`min_app_version` must be dotted digits: anything the client's
   `MobDeliver.Gate.compare/2` couldn't compare is rejected), `module_key/1`.
-* `lib/mob_deliver_server/manifest.ex` — canonical JSON, `sign/2`, key
-  file format (`ed25519-private:<base64 seed>`), `public_key_string/1`
+* `lib/mob_deliver_server/manifest.ex` — canonical JSON, `sign/2`,
+  `verify/2` (publish checks the manifest it replaces with it before
+  trusting its `issued_at`), key file format
+  (`ed25519-private:<base64 seed>`), `public_key_string/1`
   (client form `ed25519:<base64 public>`).
 * `lib/mob_deliver_server/storage.ex` — the behaviour (`put_blob/3`,
   `get_blob/2`, `put_manifest/4`, `get_manifest/3`) plus `valid_sha?/1`

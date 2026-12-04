@@ -17,7 +17,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   manifest's when the clock isn't already later; an explicit
   `:issued_at` that isn't later is `{:error,
   {:issued_at_not_after_current, issued_at, current}}`, and a replaced
-  manifest without a readable `issued_at` stops the publish.
+  manifest without a readable `issued_at` stops the publish. Only a
+  replaced manifest the publishing key signed for the same app and
+  channel dates the new one: any other (unsigned, another key's, another
+  app's or channel's — e.g. planted on a static host's branch, dated
+  years ahead to hold back every later publish) stops the publish with
+  `{:error, {:unverified_current_manifest, reason}}` and nothing is
+  written. `replace_unverified: true` / `mix mob_deliver.publish
+  --replace-unverified` publishes over it, dated by the clock alone (a
+  key rotation, a manifest replaced on purpose).
 - A publish reads the manifest it replaces, writes its blobs and its
   manifest under the storage's new optional `lock/4` callback.
   `Storage.FS` implements it with an exclusive lock file
@@ -31,7 +39,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 - README: static hosting (GitHub Pages, a bucket) for mob_deliver's
   `endpoint_type: :static`: the publish directory served as it is, what
   that makes public, and to deploy only `manifests/` and `beam/`.
-- CI: a leg against mob_deliver#6 that requires the static interop test.
+- `MobDeliverServer.Manifest.verify/2`: checks a manifest body's signature
+  against a public key.
+- CI requires the static interop test (`REQUIRE_STATIC_ENDPOINT`): it
+  runs against mob_deliver's master, which has `endpoint_type: :static`.
 
 ## [0.2.0] - 2026-09-30
 

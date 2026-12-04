@@ -100,6 +100,35 @@ defmodule MobDeliverServer.Manifest do
     fields |> Map.delete("signature") |> canonical() |> IO.iodata_to_binary()
   end
 
+  @doc """
+  Verifies a manifest body against `public_key` (the client's
+  `"ed25519:" <> base64` form, see `public_key_string/1`) and returns its
+  fields. Checks only the signature: the caller checks app, channel and
+  anything else it relies on.
+  """
+  @spec verify(binary(), String.t()) ::
+          {:ok, fields()} | {:error, :malformed | :invalid_signature}
+  def verify(body, "ed25519:" <> public) when is_binary(body) do
+    with {:ok, <<_::binary-size(32)>> = public} <- Base.decode64(public),
+         {:ok, %{"signature" => "ed25519:" <> signature} = fields} <- JSON.decode(body),
+         {:ok, <<_::binary-size(64)>> = signature} <- Base.decode64(signature),
+         {:ok, payload} <- payload(fields) do
+      if :crypto.verify(:eddsa, :none, payload, signature, [public, :ed25519]),
+        do: {:ok, fields},
+        else: {:error, :invalid_signature}
+    else
+      _ -> {:error, :malformed}
+    end
+  end
+
+  # A body anyone could have written may hold values canonical JSON
+  # doesn't encode (floats); no signature of ours covers those.
+  defp payload(fields) do
+    {:ok, signing_payload(fields)}
+  rescue
+    ArgumentError -> :error
+  end
+
   defp seed!(private_key) do
     case decode_private_key(private_key) do
       {:ok, seed} -> seed
