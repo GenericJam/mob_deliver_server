@@ -21,6 +21,9 @@ jobs:
     env:
       MIX_ENV: test
       MOB_DELIVER_PATH: ../mob_deliver
+      # mob_deliver's master has endpoint_type: :static and the replay
+      # floor: fail rather than skip their interop tests (test/test_helper.exs).
+      REQUIRE_CLIENT_FEATURES: '1'
     defaults:
       run:
         working-directory: mob_deliver_server

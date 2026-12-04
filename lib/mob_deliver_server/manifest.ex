@@ -100,6 +100,51 @@ defmodule MobDeliverServer.Manifest do
     fields |> Map.delete("signature") |> canonical() |> IO.iodata_to_binary()
   end
 
+  @doc """
+  Verifies a manifest body against `public_key` (the client's
+  `"ed25519:" <> base64` form, see `public_key_string/1`) and returns its
+  fields. Checks only the signature: the caller checks app, channel and
+  anything else it relies on. A key not in that form is
+  `{:error, :malformed_key}`, as in the client's `MobDeliver.Manifest.verify/3`.
+  """
+  @spec verify(binary(), String.t()) ::
+          {:ok, fields()} | {:error, :malformed_key | :malformed | :invalid_signature}
+  def verify(body, public_key) when is_binary(body) and is_binary(public_key) do
+    case decode_public_key(public_key) do
+      {:ok, public} -> verify_body(body, public)
+      :error -> {:error, :malformed_key}
+    end
+  end
+
+  defp decode_public_key("ed25519:" <> encoded) do
+    case Base.decode64(encoded) do
+      {:ok, <<_::binary-size(32)>> = public} -> {:ok, public}
+      _ -> :error
+    end
+  end
+
+  defp decode_public_key(_), do: :error
+
+  defp verify_body(body, public) do
+    with {:ok, %{"signature" => "ed25519:" <> signature} = fields} <- JSON.decode(body),
+         {:ok, <<_::binary-size(64)>> = signature} <- Base.decode64(signature),
+         {:ok, payload} <- payload(fields) do
+      if :crypto.verify(:eddsa, :none, payload, signature, [public, :ed25519]),
+        do: {:ok, fields},
+        else: {:error, :invalid_signature}
+    else
+      _ -> {:error, :malformed}
+    end
+  end
+
+  # A body anyone could have written may hold values canonical JSON
+  # doesn't encode (floats); no signature of ours covers those.
+  defp payload(fields) do
+    {:ok, signing_payload(fields)}
+  rescue
+    ArgumentError -> :error
+  end
+
   defp seed!(private_key) do
     case decode_private_key(private_key) do
       {:ok, seed} -> seed

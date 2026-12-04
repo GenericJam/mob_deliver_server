@@ -109,6 +109,41 @@ defmodule Mix.Tasks.MobDeliverTasksTest do
       refute_received {:mix_shell, :error, _}
     end
 
+    test "refuses to replace a manifest another key signed unless --replace-unverified",
+         %{tmp_dir: tmp_dir} do
+      {private, _public} = TestHelpers.keypair()
+      {old, _} = TestHelpers.keypair()
+      key_file = Path.join(tmp_dir, "signing.key")
+      File.write!(key_file, private)
+      name = TestHelpers.unique_module("Demo.Rotated")
+
+      mobile =
+        TestHelpers.write_sources(Path.join(tmp_dir, "mobile"), %{
+          "r.ex" => "defmodule #{name}, do: def(x, do: 1)\n"
+        })
+
+      out = Path.join(tmp_dir, "store")
+      current = Path.join(out, "manifests/a/production.json")
+      File.mkdir_p!(Path.dirname(current))
+
+      planted =
+        Manifest.sign(
+          %{"app" => "a", "channel" => "production", "issued_at" => "2999-01-01T00:00:00Z"},
+          old
+        )
+
+      File.write!(current, planted)
+      args = ~w(--app a --mobile-dir #{mobile} --key-file #{key_file} --out #{out})
+
+      error = assert_raise Mix.Error, fn -> Mix.Tasks.MobDeliver.Publish.run(args) end
+      assert error.message =~ "--replace-unverified"
+      assert File.read!(current) == planted
+
+      Mix.Tasks.MobDeliver.Publish.run(args ++ ["--replace-unverified"])
+      assert {:ok, %{"issued_at" => issued_at}} = current |> File.read!() |> JSON.decode()
+      assert issued_at < "2999"
+    end
+
     test "rejects forced-update flags the client can't use, with the flag named",
          %{tmp_dir: tmp_dir} do
       {private, _public} = TestHelpers.keypair()

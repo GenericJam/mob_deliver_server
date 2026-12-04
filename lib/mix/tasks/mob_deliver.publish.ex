@@ -27,7 +27,9 @@ defmodule Mix.Tasks.MobDeliver.Publish do
     * `--force-update-after` — ISO 8601 timestamp, e.g.
       `2026-10-19T00:00:00Z`; requires `--min-app-version`;
     * `--force` — publish even though the signing key doesn't match the
-      project's `trusted_publish_key` (see below).
+      project's `trusted_publish_key` (see below);
+    * `--replace-unverified` — publish over a current manifest this key
+      didn't sign for this app and channel (see below).
 
   ## Signing key check
 
@@ -39,6 +41,21 @@ defmodule Mix.Tasks.MobDeliver.Publish do
   `--force` when that is intended — e.g. signing for devices still on an
   older build during a key rotation. Projects without the setting (a
   Phoenix server that isn't the mob app) aren't checked.
+
+  ## Replacing the current manifest
+
+  Each publish is dated after the manifest it replaces, since devices
+  refuse one that isn't newer than the newest they've verified. Only a
+  current manifest this key signed for this app and channel counts:
+  anyone who can write to the publish directory (e.g. push to a static
+  host's branch) could otherwise plant one dated years ahead, and every
+  later publish would be dated after it. With any other current manifest
+  the task refuses to publish and no manifest is written (blobs a
+  re-check after their upload refused stay unreferenced until
+  `mob_deliver.prune` removes them). Pass
+  `--replace-unverified` when that is intended — a key rotation, or a
+  manifest you replaced on purpose: the new manifest is then dated by the
+  clock alone, and devices that verified a later-dated one refuse it.
 
   To publish somewhere other than the local filesystem (S3, GCS), call
   `MobDeliverServer.build/2` + `MobDeliverServer.publish/2` with your own
@@ -55,7 +72,8 @@ defmodule Mix.Tasks.MobDeliver.Publish do
     out: :string,
     min_app_version: :string,
     force_update_after: :string,
-    force: :boolean
+    force: :boolean,
+    replace_unverified: :boolean
   ]
 
   @impl Mix.Task
@@ -79,7 +97,8 @@ defmodule Mix.Tasks.MobDeliver.Publish do
       private_key: private_key,
       min_app_version: Keyword.get(opts, :min_app_version),
       force_update_after: Keyword.get(opts, :force_update_after),
-      storage: {MobDeliverServer.Storage.FS, root: out}
+      storage: {MobDeliverServer.Storage.FS, root: out},
+      replace_unverified: Keyword.get(opts, :replace_unverified, false)
     ]
 
     case MobDeliverServer.publish(build, publish_opts) do
@@ -172,6 +191,24 @@ defmodule Mix.Tasks.MobDeliver.Publish do
 
   defp format_error({:force_update_after_without_min_app_version, _deadline}),
     do: "--force-update-after needs --min-app-version (the client ignores a deadline without it)"
+
+  defp format_error({:unverified_current_manifest, reason}),
+    do:
+      "the manifest this publish would replace under --out isn't one this key signed for " <>
+        "this app and channel (#{inspect(reason)}), so its issued_at can't be trusted to date " <>
+        "the new one after it; check it, then pass --replace-unverified to publish over it " <>
+        "(e.g. after a key rotation)"
+
+  defp format_error(:unreadable_current_manifest),
+    do:
+      "the manifest this publish would replace has no readable issued_at, so the new one " <>
+        "can't be dated after it (devices refuse a manifest that isn't newer than one they've " <>
+        "seen); fix or remove it under --out"
+
+  defp format_error({:locked, path}),
+    do:
+      "another publish to this app and channel is running (#{path}); if none is, a killed " <>
+        "one left that file behind: remove it and publish again"
 
   defp format_error(reason), do: inspect(reason)
 

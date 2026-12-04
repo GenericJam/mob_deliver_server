@@ -62,4 +62,26 @@ defmodule MobDeliverServer.RecordingStorage do
   end
 end
 
-ExUnit.start()
+# Interop tests for client features newer than the mob_deliver on Hex this
+# suite pins run only against a checkout that has them
+# (MOB_DELIVER_PATH=../mob_deliver): the static mode (`endpoint_type:
+# :static`) and the replay floor (`MobDeliver.Floor`). CI sets
+# REQUIRE_CLIENT_FEATURES so they fail there instead of being skipped.
+missing =
+  [
+    static_endpoint:
+      Code.ensure_loaded?(MobDeliver.Config) and
+        function_exported?(MobDeliver.Config, :endpoint_type, 0),
+    replay_floor: Code.ensure_loaded?(MobDeliver.Floor)
+  ]
+  |> Enum.reject(&elem(&1, 1))
+  |> Keyword.keys()
+
+if System.get_env("REQUIRE_CLIENT_FEATURES") in ["1", "true"] and missing != [],
+  do:
+    raise(
+      "REQUIRE_CLIENT_FEATURES is set but MOB_DELIVER_PATH's mob_deliver lacks " <>
+        inspect(missing)
+    )
+
+ExUnit.start(exclude: missing)
