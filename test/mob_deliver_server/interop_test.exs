@@ -49,7 +49,13 @@ defmodule MobDeliverServer.InteropTest do
       req_options: [plug: mounted]
     ]
 
-    %{build: build, published: published, client_opts: client_opts, storage: storage}
+    %{
+      build: build,
+      published: published,
+      private: private,
+      client_opts: client_opts,
+      storage: storage
+    }
   end
 
   test "a published 40-module manifest verifies with MobDeliver.Manifest.verify/3", ctx do
@@ -155,6 +161,83 @@ defmodule MobDeliverServer.InteropTest do
       {^sha, beam} = Enum.find_value(ctx.build, fn {_, {s, b}} -> s == sha && {s, b} end)
       assert Client.fetch_beam(sha, opts) == {:ok, beam}
     end
+  end
+
+  # The client's replay floor (MobDeliver.Floor) refuses a manifest that
+  # isn't newer than the newest it has verified, so a second publish in the
+  # same second must still be dated after the first. The first is dated a
+  # minute ahead so the clock can't move past it between the two.
+  @tag :capture_log
+  test "the installer takes a publish made in the same second as the one it installed", ctx do
+    opts = [
+      app: "com.example.app",
+      channel: "production",
+      private_key: ctx.private,
+      storage: ctx.storage
+    ]
+
+    first_at = DateTime.utc_now() |> DateTime.add(60) |> DateTime.truncate(:second)
+    {:ok, first} = MobDeliverServer.publish(ctx.build, [issued_at: first_at] ++ opts)
+    device = start_device(ctx.tmp_dir, ctx.client_opts)
+    assert MobDeliver.Installer.check(device) == {:ok, :installed}
+    assert MobDeliver.Store.active_id(device[:store]) == MobDeliver.Store.manifest_id(first.body)
+
+    {:ok, second} = MobDeliverServer.publish(Map.new(Enum.take(ctx.build, 1)), opts)
+    relaunch(device)
+
+    assert MobDeliver.Installer.check(device) == {:ok, :installed}
+    assert MobDeliver.Store.active_id(device[:store]) == MobDeliver.Store.manifest_id(second.body)
+    assert second.fields["issued_at"] == first_at |> DateTime.add(1) |> DateTime.to_iso8601()
+  end
+
+  # A device's processes as the client's own tests start them.
+  defp start_device(tmp_dir, client_opts) do
+    n = System.unique_integer([:positive])
+
+    [store, gate, watchdog, single_flight] =
+      for p <- ~w(store gate wd sf), do: :"interop_#{p}_#{n}"
+
+    verify =
+      &MobDeliver.Manifest.verify(&1, client_opts[:trusted_publish_key],
+        app: client_opts[:app],
+        channel: "production"
+      )
+
+    start_supervised!({MobDeliver.Store, name: store, root: Path.join(tmp_dir, "device")},
+      id: store
+    )
+
+    start_supervised!({MobDeliver.SingleFlight, name: single_flight}, id: single_flight)
+    start_supervised!({MobDeliver.Watchdog, name: watchdog, store: store}, id: watchdog)
+
+    start_supervised!(
+      {MobDeliver.Gate,
+       name: gate, store: store, verify: verify, app_version: "2.0.0", on_change: fn _ -> :ok end},
+      id: gate
+    )
+
+    [
+      store: store,
+      gate: gate,
+      watchdog: watchdog,
+      single_flight: single_flight,
+      app_version: "2.0.0",
+      client_opts: client_opts,
+      verify: verify
+    ]
+  end
+
+  # The next launch boots the installed manifest on probation and reaches
+  # first idle; only then does the watchdog let another install in.
+  defp relaunch(device) do
+    stop_supervised!(device[:watchdog])
+
+    start_supervised!({MobDeliver.Watchdog, name: device[:watchdog], store: device[:store]},
+      id: device[:watchdog]
+    )
+
+    {:ok, :armed} = MobDeliver.Watchdog.on_boot(device[:watchdog], device[:verify])
+    :ok = MobDeliver.Watchdog.mark_stable(device[:watchdog])
   end
 
   test "every min_app_version publish accepts is one the client's gate can compare" do
