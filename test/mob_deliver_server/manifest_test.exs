@@ -103,5 +103,23 @@ defmodule MobDeliverServer.ManifestTest do
 
       assert_raise ArgumentError, fn -> Manifest.sign(%{}, "nope") end
     end
+
+    test "verify/2 blames a malformed public key, not the body" do
+      private = Manifest.generate_private_key()
+      body = Manifest.sign(%{"app" => "a"}, private)
+      "ed25519:" <> encoded = Manifest.public_key_string(private)
+
+      for key <- [
+            encoded,
+            "ed25519-private:" <> encoded,
+            "ed25519:" <> Base.encode64(<<0::248>>),
+            "ed25519:not base64!",
+            ""
+          ] do
+        assert Manifest.verify(body, key) == {:error, :malformed_key}
+      end
+
+      assert {:ok, %{"app" => "a"}} = Manifest.verify(body, "ed25519:" <> encoded)
+    end
   end
 end

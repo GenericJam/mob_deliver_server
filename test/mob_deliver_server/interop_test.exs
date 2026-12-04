@@ -167,7 +167,9 @@ defmodule MobDeliverServer.InteropTest do
   # isn't newer than the newest it has verified, so a second publish in the
   # same second must still be dated after the first. The first is dated a
   # minute ahead so the clock can't move past it between the two.
+  # Needs a mob_deliver with the replay floor (see test_helper.exs).
   @tag :capture_log
+  @tag :replay_floor
   test "the installer takes a publish made in the same second as the one it installed", ctx do
     opts = [
       app: "com.example.app",

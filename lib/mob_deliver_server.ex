@@ -96,7 +96,12 @@ defmodule MobDeliverServer do
       manifest stops the publish with
       `{:error, {:unverified_current_manifest, reason}}` (`reason`:
       `:malformed`, `:invalid_signature` — e.g. another key —, or
-      `{:other_app_or_channel, app, channel}`) and nothing is written;
+      `{:other_app_or_channel, app, channel}`) and no manifest is written.
+      Found before the blob upload, nothing is written; found by the
+      re-check after it (storage without `lock/4`, or a writer outside the
+      lock), the uploaded blobs stay: content-addressed and unreferenced,
+      `MobDeliverServer.Storage.FS.prune/2` (or your storage's
+      equivalent) removes them;
     * `:replace_unverified` — `true` to publish over such a manifest
       anyway, dated by the clock alone (a key rotation, or a manifest you
       replaced on purpose); default `false`. Check what is there first:

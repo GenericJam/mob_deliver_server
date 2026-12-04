@@ -50,7 +50,9 @@ defmodule Mix.Tasks.MobDeliver.Publish do
   anyone who can write to the publish directory (e.g. push to a static
   host's branch) could otherwise plant one dated years ahead, and every
   later publish would be dated after it. With any other current manifest
-  the task refuses to publish and writes nothing. Pass
+  the task refuses to publish and no manifest is written (blobs a
+  re-check after their upload refused stay unreferenced until
+  `mob_deliver.prune` removes them). Pass
   `--replace-unverified` when that is intended — a key rotation, or a
   manifest you replaced on purpose: the new manifest is then dated by the
   clock alone, and devices that verified a later-dated one refuse it.

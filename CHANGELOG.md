@@ -22,8 +22,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   channel dates the new one: any other (unsigned, another key's, another
   app's or channel's — e.g. planted on a static host's branch, dated
   years ahead to hold back every later publish) stops the publish with
-  `{:error, {:unverified_current_manifest, reason}}` and nothing is
-  written. `replace_unverified: true` / `mix mob_deliver.publish
+  `{:error, {:unverified_current_manifest, reason}}` and no manifest is
+  written (blobs uploaded before a re-check found it stay, unreferenced,
+  for prune). `replace_unverified: true` / `mix mob_deliver.publish
   --replace-unverified` publishes over it, dated by the clock alone (a
   key rotation, a manifest replaced on purpose).
 - A publish reads the manifest it replaces, writes its blobs and its
@@ -41,8 +42,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   that makes public, and to deploy only `manifests/` and `beam/`.
 - `MobDeliverServer.Manifest.verify/2`: checks a manifest body's signature
   against a public key.
-- CI requires the static interop test (`REQUIRE_STATIC_ENDPOINT`): it
-  runs against mob_deliver's master, which has `endpoint_type: :static`.
+- CI requires the interop tests for the client's static mode and replay
+  floor (`REQUIRE_CLIENT_FEATURES`): they run against mob_deliver's
+  master and are skipped only against a mob_deliver without them.
 
 ## [0.2.0] - 2026-09-30
 
